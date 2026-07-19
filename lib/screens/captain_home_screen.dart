@@ -18,6 +18,8 @@ import 'captain_trips_screen.dart';
 import '../widgets/captain_drawer.dart';
 import '../services/backend_api.dart';
 import '../services/captain_ride_api.dart';
+import '../services/captain_account_api.dart';
+import 'captain_account_screen.dart';
 import '../services/notification_service.dart';
 import 'dart:math' as math;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -39,6 +41,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen>
   // ======================
   final DriverService _driverService = DriverService();
   final CaptainRideApi _captainRideApi = CaptainRideApi(BackendApi());
+  final CaptainAccountApi _accountApi = CaptainAccountApi(BackendApi());
 
 
   Timer? _openPollingTimer;
@@ -866,6 +869,42 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen>
     }
   }
 
+  /// Checks the work system with the backend before going online. On refusal,
+  /// offers to open the packages screen with the server's Arabic reason.
+  Future<bool> _ensureCanWork() async {
+    try {
+      final account = await _accountApi.getAccount();
+      if (account['canWork'] == true) return true;
+
+      final reason = (account['reason'] ?? 'لا يمكنك العمل حاليًا').toString();
+      if (!mounted) return false;
+
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('لا يمكنك بدء العمل'),
+          content: Text(reason),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إغلاق')),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('نظام العمل والباقات'),
+            ),
+          ],
+        ),
+      );
+      if (go == true && mounted) {
+        await Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => const CaptainAccountScreen()));
+      }
+      return false;
+    } catch (_) {
+      // Never trap the captain offline because of a transient network error —
+      // the backend still enforces this on accept.
+      return true;
+    }
+  }
+
   /// Removes a ride card from this captain's list right away.
   void _dropRideLocally(int rideId) {
     final id = rideId.toString();
@@ -936,6 +975,10 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen>
                           );
                           return;
                         }
+
+                        // Must have picked a work system, hold a valid package
+                        // and be under the debt ceiling.
+                        if (!await _ensureCanWork()) return;
 
                         await _driverService.setOnline(true);
                         if (!mounted) return;
