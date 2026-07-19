@@ -1,14 +1,12 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import '../core/localization/app_strings.dart';
 import '../core/theme/app_colors.dart';
-import '../core/theme/app_text_styles.dart';
-import 'captain_home_screen.dart';
-import 'captain_profile_screen.dart';
-import 'captain_trips_screen.dart';
+import '../services/backend_api.dart';
+import '../services/captain_ride_api.dart';
+import '../widgets/captain_drawer.dart';
 
-/// Captain Earnings Dashboard Screen
+/// ملخص الأرباح — Full Arabic RTL earnings screen.
+/// No bottom navigation bar; navigation is via the side drawer.
 class CaptainEarningsScreen extends StatefulWidget {
   const CaptainEarningsScreen({super.key});
 
@@ -16,293 +14,372 @@ class CaptainEarningsScreen extends StatefulWidget {
   State<CaptainEarningsScreen> createState() => _CaptainEarningsScreenState();
 }
 
-class _CaptainEarningsScreenState extends State<CaptainEarningsScreen> {
-  // ================= DATA =================
-  double _walletBalance = 0.0;
-  double _pendingCommission = 0.0;
-  double _totalGross = 0.0;
-  double _weeklyEarnings = 0.0;
+class _CaptainEarningsScreenState extends State<CaptainEarningsScreen>
+    with SingleTickerProviderStateMixin {
+  final _api = CaptainRideApi(BackendApi());
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
+  late final TabController _tabCtrl;
 
-  int _totalTrips = 0;
-
-  int _currentIndex = 1; // Earnings tab
-
-  String _timeOnline = '0h 0m';
-  String _totalDistance = '0 km';
-
+  // ── Earnings summary ──────────────────────────────────────────────
+  double _balance      = 0;
+  double _pending      = 0;
+  double _totalGross   = 0;
+  double _weeklyTotal  = 0;
+  int    _totalTrips   = 0;
+  double _todayEarnings   = 0;
+  double _todayDistanceKm = 0;
+  double _totalDistanceKm = 0;
+  int    _todayTrips      = 0;
+  String _timeOnline   = '0 ساعة';
   List<double> _dailyEarnings = List.filled(7, 0.0);
-  final List<String> _days = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+  final List<String> _dayLabels = ['أحد', 'إثن', 'ثلا', 'أرب', 'خام', 'جمع', 'سبت'];
 
-  bool _loading = true;
+  // ── Payment history ───────────────────────────────────────────────
+  List<Map<String, dynamic>> _history = [];
+  bool _historyLoading = false;
+  bool _hasMoreHistory = true;
+  int  _historyPage = 1;
+
+  // ── Loading / error ──────────────────────────────────────────────
+  bool   _summaryLoading = true;
+  String? _summaryError;
+
+  // ── Withdraw ─────────────────────────────────────────────────────
+  bool _withdrawRequesting = false;
 
   @override
   void initState() {
     super.initState();
-    _loadEarnings();
+    _tabCtrl = TabController(length: 3, vsync: this);
+    _loadSummary();
+    _loadHistory();
   }
 
-  /// 🔥 Load real earnings from Firestore
-  Future<void> _loadEarnings() async {
+  @override
+  void dispose() {
+    _tabCtrl.dispose();
+    super.dispose();
+  }
+
+  // ── Data loading ─────────────────────────────────────────────────
+
+  Future<void> _loadSummary() async {
+    setState(() { _summaryLoading = true; _summaryError = null; });
     try {
-      final uid = FirebaseAuth.instance.currentUser!.uid;
-      final firestore = FirebaseFirestore.instance;
-
-      // =========================
-      // DRIVER WALLET (SOURCE OF TRUTH)
-      // =========================
-      final walletDoc =
-      await firestore.collection('driver_wallet').doc(uid).get();
-
-      if (walletDoc.exists) {
-        final data = walletDoc.data()!;
-
-        _walletBalance =
-            (data['availableBalance'] as num?)?.toDouble() ?? 0.0;
-
-        _pendingCommission =
-            (data['pendingCommission'] as num?)?.toDouble() ?? 0.0;
-
-        _totalGross =
-            (data['totalGross'] as num?)?.toDouble() ?? 0.0;
-
-        _totalTrips =
-            (data['totalTrips'] as num?)?.toInt() ?? 0;
-      }
-
-      // =========================
-      // WEEKLY NET EARNINGS (CHART)
-      // =========================
-      final now = DateTime.now();
-      final startOfWeek = now.subtract(
-        Duration(days: now.weekday % 7),
-      );
-
-
-      final earningsSnap = await firestore
-          .collection('driver_earnings')
-          .where('driverId', isEqualTo: uid)
-          .where(
-        'createdAt',
-        isGreaterThanOrEqualTo: Timestamp.fromDate(startOfWeek),
-      )
-          .get();
-
-      _weeklyEarnings = 0.0;
-      _dailyEarnings = List.filled(7, 0.0);
-
-      for (final doc in earningsSnap.docs) {
-        final data = doc.data();
-
-        final netAmount =
-            (data['netAmount'] as num?)?.toDouble() ?? 0.0;
-
-        final createdAt =
-        (data['createdAt'] as Timestamp).toDate();
-
-        final dayIndex = createdAt.weekday % 7;
-
-        _weeklyEarnings += netAmount;
-        _dailyEarnings[dayIndex] += netAmount;
-      }
+      final res = await _api.getEarnings();
+      _balance     = (res['availableBalance']  as num?)?.toDouble() ?? 0;
+      _pending     = (res['pendingPayout']     as num?)?.toDouble() ?? 0;
+      _totalGross  = (res['totalGross']        as num?)?.toDouble() ?? 0;
+      _weeklyTotal = (res['weeklyEarnings']    as num?)?.toDouble() ?? 0;
+      _totalTrips  = (res['totalTrips']        as num?)?.toInt()    ?? 0;
+      _todayEarnings   = (res['todayEarnings']   as num?)?.toDouble() ?? 0;
+      _todayDistanceKm = (res['todayDistanceKm'] as num?)?.toDouble() ?? 0;
+      _totalDistanceKm = (res['totalDistanceKm'] as num?)?.toDouble() ?? 0;
+      _todayTrips      = (res['todayTrips']      as num?)?.toInt()    ?? 0;
+      final daily  = (res['dailyEarnings']     as List?) ?? [];
+      _dailyEarnings = List.generate(7, (i) =>
+          i < daily.length ? (daily[i] as num).toDouble() : 0.0);
     } catch (e) {
-      debugPrint('❌ Earnings load error: $e');
-    }
-
-    if (mounted) {
-      setState(() => _loading = false);
+      _summaryError = e.toString().replaceAll('Exception: ', '');
+    } finally {
+      if (mounted) setState(() => _summaryLoading = false);
     }
   }
 
-  // ================= UI =================
+  Future<void> _loadHistory({bool reset = false}) async {
+    if (_historyLoading) return;
+    if (!_hasMoreHistory && !reset) return;
+    if (reset) {
+      _history = []; _historyPage = 1; _hasMoreHistory = true;
+    }
+    setState(() => _historyLoading = true);
+    try {
+      final res  = await _api.getHistory(page: _historyPage, limit: 20);
+      final list = (res['rides'] as List?) ?? [];
+      final mapped = list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      setState(() {
+        _history.addAll(mapped);
+        _historyPage++;
+        _hasMoreHistory = mapped.length == 20;
+      });
+    } catch (_) {}
+    finally { if (mounted) setState(() => _historyLoading = false); }
+  }
 
+  String _fmt(double v) => v.toStringAsFixed(2);
+  String _fmt0(double v) => v.toStringAsFixed(0);
+
+  String _formatDate(String? iso) {
+    if (iso == null) return '';
+    final dt = DateTime.tryParse(iso);
+    if (dt == null) return '';
+    return '${dt.day}/${dt.month}/${dt.year}  ${dt.hour.toString().padLeft(2,'0')}:${dt.minute.toString().padLeft(2,'0')}';
+  }
+
+  // ── Withdraw ─────────────────────────────────────────────────────
+  Future<void> _requestWithdraw() async {
+    setState(() => _withdrawRequesting = true);
+    await Future.delayed(const Duration(milliseconds: 600));
+    if (!mounted) return;
+    setState(() => _withdrawRequesting = false);
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text('طلب السحب'),
+        content: const Text(
+            'سيتم التواصل معك خلال 24 ساعة لإتمام عملية السحب.\n\nللاستفسار: support@dosadriver.com'),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context),
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+            child: const Text('حسناً', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.lightGray,
-
+      key: _scaffoldKey,
+      drawer: const CaptainDrawer(),
+      backgroundColor: const Color(0xFFF5F5F5),
       body: Column(
         children: [
-          _buildHeader(),
+          _buildAppBar(),
           Expanded(
-            child: _loading
-                ? const ShowLoading()
-                : SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                children: [
-                  _buildWeeklyEarningsCard(),
-                  const SizedBox(height: 16),
-                  _buildStatsRow(),
-                  const SizedBox(height: 16),
-                  _buildEarningsBreakdown(),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _currentIndex,
-        selectedItemColor: AppColors.primary,
-        unselectedItemColor: AppColors.mediumGray,
-        type: BottomNavigationBarType.fixed,
-        onTap: (index) {
-          if (index == _currentIndex) return;
-
-          Widget target;
-
-          switch (index) {
-            case 0:
-              target = const CaptainHomeScreen();
-              break;
-            case 1:
-              return; // already on earnings
-            case 2:
-              target = const CaptainTripsScreen();
-              break;
-            case 3:
-              target = const CaptainProfileScreen();
-              break;
-            default:
-              return;
-          }
-
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(builder: (_) => target),
-          );
-        },
-
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.home),
-            label: 'Home',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.account_balance_wallet),
-            label: 'Earnings',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.list_alt),
-            label: 'Trips',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.person),
-            label: 'Profile',
+            child: _summaryLoading
+                ? _buildSkeletons()
+                : _summaryError != null
+                    ? _buildError()
+                    : _buildContent(),
           ),
         ],
       ),
     );
   }
 
-
-  Widget _buildHeader() {
+  // ── App bar ───────────────────────────────────────────────────────
+  Widget _buildAppBar() {
     return Container(
-      padding: EdgeInsets.only(
-        top: MediaQuery.of(context).padding.top + 16,
-        left: 16,
-        right: 16,
-        bottom: 24,
-      ),
       decoration: const BoxDecoration(
-        color: AppColors.primary,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
+        gradient: LinearGradient(
+          colors: [AppColors.primary, Color(0xFF8C1D18)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      padding: EdgeInsets.only(
+        top: MediaQuery.of(context).padding.top + 8,
+        left: 8, right: 8, bottom: 0,
       ),
       child: Column(
         children: [
-          Row(
-            children:  [
-              Expanded(
-                child: Text(AppStrings.earnings(context))
-
-              ),
-              Icon(Icons.help_outline, color: AppColors.white),
-            ],
-          ),
-
-          const SizedBox(height: 24),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.white,
-              borderRadius: BorderRadius.circular(16),
+          // Title row
+          Row(children: [
+            IconButton(
+              icon: const Icon(Icons.menu, color: Colors.white),
+              onPressed: () => _scaffoldKey.currentState?.openDrawer(),
             ),
-            child: Row(
-              children: [
+            const Expanded(
+              child: Text('الأرباح',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
+            ),
+            IconButton(
+              icon: const Icon(Icons.refresh, color: Colors.white70),
+              onPressed: () { _loadSummary(); _loadHistory(reset: true); },
+            ),
+          ]),
+          // Balance card
+          if (!_summaryLoading && _summaryError == null)
+            Container(
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(18),
+                boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.12), blurRadius: 12)],
+              ),
+              child: Row(children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Available Balance',
-                          style: AppTextStyles.caption),
-                      const SizedBox(height: 4),
-                      Text(
-                        'EG ${_walletBalance.toStringAsFixed(2)}',
-                        style: AppTextStyles.priceLarge,
-                      ),
-                    ],
-                  ),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('الرصيد المتاح', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                    const SizedBox(height: 4),
+                    Text('${_fmt(_balance)} ج',
+                        style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: AppColors.primary)),
+                    if (_pending > 0)
+                      Text('قيد المراجعة: ${_fmt(_pending)} ج',
+                          style: TextStyle(fontSize: 12, color: Colors.orange.shade700)),
+                  ]),
                 ),
-                ElevatedButton(
-                  onPressed: () {},
+                ElevatedButton.icon(
+                  onPressed: _withdrawRequesting ? null : _requestWithdraw,
+                  icon: _withdrawRequesting
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                      : const Icon(Icons.arrow_upward, size: 16),
+                  label: const Text('سحب'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   ),
-                  child:  Text(
-                    AppStrings.withdraw(context),
-                    style: const TextStyle(color: AppColors.white),
-                    ),
-
-                    ),
-              ],
+                ),
+              ]),
             ),
+          // Tabs
+          TabBar(
+            controller: _tabCtrl,
+            indicatorColor: Colors.white,
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white60,
+            labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            tabs: const [
+              Tab(text: 'اليوم'),
+              Tab(text: 'الأسبوع'),
+              Tab(text: 'السجل'),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _buildWeeklyEarningsCard() {
-    final max = _dailyEarnings.reduce((a, b) => a > b ? a : b);
+  // ── Main content ─────────────────────────────────────────────────
+  Widget _buildContent() {
+    return TabBarView(
+      controller: _tabCtrl,
+      children: [
+        _buildTodayTab(),
+        _buildWeekTab(),
+        _buildHistoryTab(),
+      ],
+    );
+  }
 
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: AppColors.white,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
+  // ── ملخص اليوم ──────────────────────────────────────────────────
+  Widget _buildTodayTab() {
+    // Server-computed: dailyEarnings is indexed by weekday, so its last entry
+    // is Saturday — not today.
+    final today = _todayEarnings;
+    return RefreshIndicator(
+      onRefresh: _loadSummary,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
         children: [
-          Text(
-            'EG ${_weeklyEarnings.toStringAsFixed(2)}',
-
-
-            style: const TextStyle(fontSize: 36, fontWeight: FontWeight.bold),
+          // Today's earning hero
+          _EarningsHeroCard(amount: today, label: 'إجمالي أرباح اليوم'),
+          const SizedBox(height: 14),
+          // Stats row
+          Row(children: [
+            Expanded(child: _StatCard(icon: Icons.directions_car_outlined, label: 'إجمالي الرحلات', value: '$_totalTrips')),
+            const SizedBox(width: 10),
+            Expanded(child: _StatCard(icon: Icons.payments_outlined,       label: 'إجمالي الإيرادات', value: '${_fmt0(_totalGross)} ج')),
+            const SizedBox(width: 10),
+            Expanded(child: _StatCard(icon: Icons.remove_circle_outline,   label: 'خصومات الشركة', value: '${_fmt0(_pending)} ج', valueColor: Colors.red)),
+          ]),
+          const SizedBox(height: 10),
+          // Distance driven — today and all-time.
+          Row(children: [
+            Expanded(child: _StatCard(
+              icon: Icons.straighten_rounded,
+              label: 'كيلومترات اليوم',
+              value: '${_todayDistanceKm.toStringAsFixed(1)} كم')),
+            const SizedBox(width: 10),
+            Expanded(child: _StatCard(
+              icon: Icons.map_outlined,
+              label: 'إجمالي الكيلومترات',
+              value: '${_totalDistanceKm.toStringAsFixed(0)} كم')),
+            const SizedBox(width: 10),
+            Expanded(child: _StatCard(
+              icon: Icons.today_outlined,
+              label: 'رحلات اليوم',
+              value: '$_todayTrips')),
+          ]),
+          const SizedBox(height: 14),
+          // Breakdown card
+          _SectionCard(
+            title: 'تفاصيل الأرباح',
+            child: Column(children: [
+              _BreakdownRow(label: 'إجمالي الإيرادات الخام', value: '${_fmt(_totalGross)} ج'),
+              _BreakdownRow(label: 'خصومات الشركة',           value: '- ${_fmt(_pending)} ج', valueColor: Colors.red),
+              const Divider(height: 16),
+              _BreakdownRow(label: 'الرصيد الصافي المتاح',    value: '${_fmt(_balance)} ج',   valueColor: Colors.green, bold: true),
+            ]),
           ),
-          const SizedBox(height: 24),
-          SizedBox(
-            height: 150,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: List.generate(7, (i) {
-                final value = _dailyEarnings[i];
-                final height = max == 0 ? 0.0 : (value / max) * 100;
+        ],
+      ),
+    );
+  }
 
-                return Column(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
+  // ── ملخص الأسبوع ────────────────────────────────────────────────
+  Widget _buildWeekTab() {
+    final maxVal = _dailyEarnings.fold<double>(0, math.max);
+    return RefreshIndicator(
+      onRefresh: _loadSummary,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _EarningsHeroCard(amount: _weeklyTotal, label: 'إجمالي أرباح الأسبوع'),
+          const SizedBox(height: 14),
+          _SectionCard(
+            title: 'الأرباح اليومية',
+            child: Column(children: [
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 160,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: List.generate(7, (i) {
+                    final v   = _dailyEarnings[i];
+                    final pct = maxVal == 0 ? 0.0 : (v / maxVal);
+                    final isToday = i == 6;
+                    return _DayBar(
+                      label: _dayLabels[i],
+                      value: v,
+                      pct: pct,
+                      isToday: isToday,
+                    );
+                  }),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ]),
+          ),
+          const SizedBox(height: 14),
+          // Day-by-day list
+          _SectionCard(
+            title: 'التفاصيل اليومية',
+            child: Column(
+              children: List.generate(7, (i) {
+                final v = _dailyEarnings[i];
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(children: [
                     Container(
-                      width: 32,
-                      height: height,
+                      width: 32, height: 32,
                       decoration: BoxDecoration(
-                        color: AppColors.mapRoute,
-                        borderRadius: BorderRadius.circular(4),
+                        color: i == 6 ? AppColors.primary.withOpacity(0.12) : Colors.grey.shade100,
+                        borderRadius: BorderRadius.circular(8),
                       ),
+                      child: Center(child: Text(_dayLabels[i],
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
+                              color: i == 6 ? AppColors.primary : Colors.black54))),
                     ),
-                    const SizedBox(height: 8),
-                    Text(_days[i], style: AppTextStyles.caption),
-                  ],
+                    const SizedBox(width: 12),
+                    Expanded(child: Text(i == 6 ? 'اليوم' : 'يوم ${i + 1}',
+                        style: const TextStyle(fontSize: 13))),
+                    Text('${_fmt0(v)} ج',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700, fontSize: 14,
+                          color: v > 0 ? AppColors.earnings : Colors.grey,
+                        )),
+                  ]),
                 );
               }),
             ),
@@ -312,69 +389,70 @@ class _CaptainEarningsScreenState extends State<CaptainEarningsScreen> {
     );
   }
 
-  Widget _buildStatsRow() {
-    return Row(
-      children: [
-        Expanded(
-          child: _StatCard(
-            icon: Icons.directions_car,
-            label: AppStrings.totalTrips(context),
-            value: _totalTrips.toString(),
-          ),
+  // ── سجل المدفوعات ────────────────────────────────────────────────
+  Widget _buildHistoryTab() {
+    if (_history.isEmpty && _historyLoading) {
+      return const Center(child: CircularProgressIndicator(color: AppColors.primary));
+    }
+    if (_history.isEmpty && !_historyLoading) {
+      return RefreshIndicator(
+        onRefresh: () => _loadHistory(reset: true),
+        child: ListView(
+          children: const [
+            SizedBox(height: 100),
+            Center(child: Text('لا توجد رحلات مكتملة بعد', style: TextStyle(color: Colors.grey, fontSize: 15))),
+          ],
         ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _StatCard(
-            icon: Icons.access_time,
-            label: AppStrings.timeOnline(context),
-            value: _timeOnline,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _StatCard(
-            icon: Icons.speed,
-            label: AppStrings.timeOnline(context),
-            value: _totalDistance,
-          ),
-        ),
-      ],
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: () => _loadHistory(reset: true),
+      child: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: _history.length + (_hasMoreHistory ? 1 : 0),
+        separatorBuilder: (_, __) => const SizedBox(height: 10),
+        itemBuilder: (ctx, i) {
+          if (i == _history.length) {
+            // Load more trigger
+            if (!_historyLoading) {
+              WidgetsBinding.instance.addPostFrameCallback((_) => _loadHistory());
+            }
+            return const Center(
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: CircularProgressIndicator(color: AppColors.primary, strokeWidth: 2),
+              ),
+            );
+          }
+          final ride = _history[i];
+          return _RideHistoryCard(ride: ride, fmtDate: _formatDate);
+        },
+      ),
     );
   }
 
-  Widget _buildEarningsBreakdown() {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: AppColors.white,
-        borderRadius: BorderRadius.circular(16),
-      ),
+  // ── Skeletons ─────────────────────────────────────────────────────
+  Widget _buildSkeletons() {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: List.generate(4, (_) => const _SkeletonCard()),
+    );
+  }
+
+  Widget _buildError() {
+    return Center(
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            AppStrings.earningsBreakdown(context),
-            style: AppTextStyles.headline3,
-          ),
+          const Icon(Icons.cloud_off_outlined, size: 56, color: Colors.grey),
+          const SizedBox(height: 12),
+          Text(_summaryError!, textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.grey, fontSize: 14)),
           const SizedBox(height: 16),
-
-          _BreakdownRow(
-            label: AppStrings.totalGross(context),
-            value: 'EG ${_totalGross.toStringAsFixed(2)}',
-          ),
-          const Divider(),
-
-          _BreakdownRow(
-            label: AppStrings.companyCommission(context),
-            value: '- EG ${_pendingCommission.toStringAsFixed(2)}',
-            valueColor: Colors.red,
-          ),
-          const Divider(),
-
-          _BreakdownRow(
-            label: AppStrings.availableBalance(context),
-            value: 'EG ${_walletBalance.toStringAsFixed(2)}',
-            valueColor: Colors.green,
+          ElevatedButton(
+            onPressed: _loadSummary,
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+            child: const Text('إعادة المحاولة', style: TextStyle(color: Colors.white)),
           ),
         ],
       ),
@@ -382,36 +460,75 @@ class _CaptainEarningsScreenState extends State<CaptainEarningsScreen> {
   }
 }
 
-// ================= WIDGETS =================
+// ─── Sub-widgets ──────────────────────────────────────────────────────────────
+
+class _EarningsHeroCard extends StatelessWidget {
+  final double amount;
+  final String label;
+  const _EarningsHeroCard({required this.amount, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 12)],
+      ),
+      child: Column(children: [
+        Text(label, style: const TextStyle(fontSize: 13, color: Colors.grey)),
+        const SizedBox(height: 6),
+        Text('${amount.toStringAsFixed(2)} ج',
+            style: const TextStyle(fontSize: 38, fontWeight: FontWeight.w900, color: AppColors.earnings)),
+      ]),
+    );
+  }
+}
 
 class _StatCard extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
-
-  const _StatCard({
-    required this.icon,
-    required this.label,
-    required this.value,
-  });
+  final Color? valueColor;
+  const _StatCard({required this.icon, required this.label, required this.value, this.valueColor});
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.white,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        children: [
-          Icon(icon, color: AppColors.mediumGray),
-          const SizedBox(height: 8),
-          Text(label, style: AppTextStyles.caption),
-          const SizedBox(height: 4),
-          Text(value, style: AppTextStyles.headline3),
-        ],
-      ),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14),
+          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 6)]),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, color: AppColors.primary.withOpacity(0.7), size: 22),
+        const SizedBox(height: 6),
+        Text(label, style: const TextStyle(fontSize: 10, color: Colors.grey), textAlign: TextAlign.center),
+        const SizedBox(height: 3),
+        Text(value, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: valueColor ?? AppColors.darkGray)),
+      ]),
+    );
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  final String title;
+  final Widget child;
+  const _SectionCard({required this.title, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16),
+          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 8)]),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+          child: Text(title,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.darkGray)),
+        ),
+        Padding(padding: const EdgeInsets.all(16), child: child),
+      ]),
     );
   }
 }
@@ -420,38 +537,165 @@ class _BreakdownRow extends StatelessWidget {
   final String label;
   final String value;
   final Color? valueColor;
+  final bool bold;
+  const _BreakdownRow({required this.label, required this.value, this.valueColor, this.bold = false});
 
-  const _BreakdownRow({
-    required this.label,
-    required this.value,
-    this.valueColor,
-  });
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+      Text(label, style: TextStyle(fontSize: 13, color: bold ? AppColors.darkGray : Colors.grey)),
+      Text(value, style: TextStyle(
+          fontSize: 14, fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+          color: valueColor ?? AppColors.darkGray)),
+    ]),
+  );
+}
+
+class _DayBar extends StatelessWidget {
+  final String label;
+  final double value;
+  final double pct;
+  final bool isToday;
+  const _DayBar({required this.label, required this.value, required this.pct, required this.isToday});
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(label, style: AppTextStyles.bodyLarge),
-        Text(
-          value,
-          style: AppTextStyles.bodyLarge.copyWith(
-            fontWeight: FontWeight.w600,
-            color: valueColor ?? AppColors.black,
+    return Expanded(
+      child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+        if (value > 0)
+          Text('${value.toStringAsFixed(0)}', style: const TextStyle(fontSize: 9, color: Colors.grey)),
+        const SizedBox(height: 2),
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 500),
+          curve: Curves.easeOut,
+          height: math.max(pct * 120, 4),
+          margin: const EdgeInsets.symmetric(horizontal: 3),
+          decoration: BoxDecoration(
+            color: isToday ? AppColors.primary : AppColors.primaryLight,
+            borderRadius: BorderRadius.circular(4),
           ),
         ),
-      ],
+        const SizedBox(height: 6),
+        Text(label, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600,
+            color: isToday ? AppColors.primary : Colors.grey)),
+      ]),
     );
   }
 }
 
-class ShowLoading extends StatelessWidget {
-  const ShowLoading({super.key});
+class _RideHistoryCard extends StatelessWidget {
+  final Map<String, dynamic> ride;
+  final String Function(String?) fmtDate;
+  const _RideHistoryCard({required this.ride, required this.fmtDate});
 
   @override
   Widget build(BuildContext context) {
-    return const Center(
-      child: CircularProgressIndicator(color: AppColors.primary),
+    final status     = (ride['status'] ?? '').toString().toLowerCase();
+    final isOk       = status == 'completed';
+    final fare       = (ride['finalFare'] ?? ride['suggestedFare'] ?? ride['price'] ?? 0) as num;
+    final pickup     = (ride['pickupAddr'] ?? ride['pickup']?['addr'] ?? '---').toString();
+    final drop       = (ride['dropAddr']   ?? ride['drop']?['addr']   ?? '---').toString();
+    final date       = fmtDate(ride['updatedAt']?.toString() ?? ride['createdAt']?.toString());
+    final payMethod  = (ride['paymentMethod'] ?? 'CASH').toString();
+    final earning    = (ride['captainEarning'] as num?)?.toDouble() ?? 0;
+    final distanceKm = (ride['distanceKm']     as num?)?.toDouble() ?? 0;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 6)],
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(isOk ? Icons.check_circle : Icons.cancel,
+              color: isOk ? AppColors.success : AppColors.error, size: 18),
+          const SizedBox(width: 8),
+          Expanded(child: Text(isOk ? 'مكتملة' : 'ملغية',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13,
+                  color: isOk ? AppColors.success : AppColors.error))),
+          // Headline the captain's net, with the client's fare underneath —
+          // this is an earnings screen, not an invoice.
+          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text('${(earning > 0 ? earning : fare.toDouble()).toStringAsFixed(2)} ج',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: AppColors.earnings)),
+            if (earning > 0)
+              Text('سعر الرحلة ${fare.toStringAsFixed(0)} ج',
+                  style: const TextStyle(fontSize: 10, color: Colors.grey)),
+          ]),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          const Icon(Icons.circle, size: 9, color: Colors.green),
+          const SizedBox(width: 8),
+          Expanded(child: Text(pickup, style: const TextStyle(fontSize: 12), maxLines: 1, overflow: TextOverflow.ellipsis)),
+        ]),
+        const SizedBox(height: 4),
+        Row(children: [
+          Icon(Icons.location_on, size: 12, color: AppColors.primary),
+          const SizedBox(width: 8),
+          Expanded(child: Text(drop, style: const TextStyle(fontSize: 12), maxLines: 1, overflow: TextOverflow.ellipsis)),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          Icon(Icons.access_time, size: 12, color: Colors.grey.shade400),
+          const SizedBox(width: 6),
+          Expanded(child: Text(date, style: const TextStyle(fontSize: 11, color: Colors.grey))),
+          if (distanceKm > 0) ...[
+            Icon(Icons.straighten_rounded, size: 12, color: Colors.grey.shade400),
+            const SizedBox(width: 4),
+            Text('${distanceKm.toStringAsFixed(1)} كم',
+                style: const TextStyle(fontSize: 11, color: Colors.grey)),
+            const SizedBox(width: 8),
+          ],
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: Colors.grey.shade100,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(_payLabel(payMethod),
+                style: const TextStyle(fontSize: 10, color: Colors.black54, fontWeight: FontWeight.w600)),
+          ),
+        ]),
+      ]),
+    );
+  }
+
+  String _payLabel(String m) {
+    switch (m.toUpperCase()) {
+      case 'INSTAPAY': return 'InstaPay';
+      case 'VODAFONE_CASH': return 'Vodafone Cash';
+      default: return 'كاش';
+    }
+  }
+}
+
+class _SkeletonCard extends StatelessWidget {
+  const _SkeletonCard();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      height: 90,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 6)],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Container(height: 14, width: 120, decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(4))),
+          const SizedBox(height: 10),
+          Container(height: 12, width: double.infinity, decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(4))),
+          const SizedBox(height: 6),
+          Container(height: 12, width: 180, decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(4))),
+        ]),
+      ),
     );
   }
 }
